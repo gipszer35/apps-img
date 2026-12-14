@@ -18,12 +18,14 @@ import random
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+
 def normalize_transform():
+    """Create a normalization transform for RGB images."""
     return transforms.Compose([transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))])
 
 
 class Random90Rotation:
-    """Custom transform to rotate images into one of the 4 cardinal directions (0, 90, 180, 270 degrees)."""
+    """Apply a random rotation of 0, 90, 180, or 270 degrees."""
 
     def __call__(self, img):
         # Randomly choose to rotate 0, 1, 2, or 3 times by 90 degrees
@@ -32,7 +34,10 @@ class Random90Rotation:
 
 
 class VGGPerceptualLoss(nn.Module):
+    """Calculate perceptual loss using pretrained VGG16 features."""
+
     def __init__(self):
+        """Initialize the pretrained VGG16 feature extractor."""
         super().__init__()
         vgg = models.vgg16(weights=models.VGG16_Weights.IMAGENET1K_V1).features
         self.slice = nn.Sequential(*list(vgg[:16])).eval()
@@ -46,6 +51,7 @@ class VGGPerceptualLoss(nn.Module):
         )
 
     def forward(self, sr, hr):
+        """Calculate the L1 distance between VGG feature representations."""
         sr = self.normalize(sr)
         hr = self.normalize(hr)
 
@@ -58,7 +64,10 @@ class VGGPerceptualLoss(nn.Module):
 
 
 class SRLoss(nn.Module):
+    """Combine pixel and perceptual losses for super-resolution."""
+
     def __init__(self, perceptual_weight=0.1):
+        """Initialize pixel loss and weighted perceptual loss."""
         super().__init__()
         self.pixel_loss = nn.L1Loss()
         self.percep_loss = VGGPerceptualLoss()
@@ -66,6 +75,7 @@ class SRLoss(nn.Module):
         self.weight = perceptual_weight
 
     def forward(self, sr, hr):
+        """Calculate the combined super-resolution loss."""
         pixel = self.pixel_loss(sr, hr)
         percep = self.percep_loss(sr, hr)
         return pixel + self.weight * percep
@@ -78,6 +88,7 @@ def load_images_cropped(
     keep_first_full_scale,
     grayscale=False,
 ):
+    """Load images and generate random cropped patches."""
     image_paths = [
         os.path.join(directory_path, fname)
         for fname in os.listdir(directory_path)
@@ -134,7 +145,6 @@ def load_images_cropped(
                         continue
 
                     top = torch.randint(0, new_h - crop_size + 1, (1,)).item()
-
                     left = torch.randint(0, new_w - crop_size + 1, (1,)).item()
 
                     patch_id = (left, top, new_w, new_h)
@@ -199,7 +209,7 @@ def cropped_dataset(
     keep_first_full_scale=False,
     grayscale=False,
 ):
-    # Load the clean [N, 3, H, W] tensor using the existing function
+    """Create a TensorDataset from randomly cropped image patches."""
     cropped_tensor = load_images_cropped(
         image_dir,
         crop_size,
@@ -214,7 +224,10 @@ def cropped_dataset(
 
 
 def cifar_dataset(dataset_name="CIFAR100", root="./data"):
+    """Load and normalize a CIFAR10 or CIFAR100 dataset."""
+
     def cifar_transform():
+        """Create the preprocessing pipeline for CIFAR images."""
         return transforms.Compose([transforms.ToTensor(), normalize_transform()])
 
     dataset_classes = {
@@ -231,19 +244,23 @@ def cifar_dataset(dataset_name="CIFAR100", root="./data"):
 
 
 def cifar100_dataset(root="./data"):
+    """Load the CIFAR100 dataset."""
     return cifar_dataset("CIFAR100", root)
 
 
 def cifar10_dataset(root="./data"):
+    """Load the CIFAR10 dataset."""
     return cifar_dataset("CIFAR10", root)
 
 
 def mixed_dataloader(datasets, batch_size):
+    """Combine multiple datasets into a shuffled DataLoader."""
     mixed_dataset = ConcatDataset(datasets)
     return DataLoader(mixed_dataset, batch_size=batch_size, shuffle=True, num_workers=4)
 
 
 def show_image_eval(image_type, images, loss, image_size=32):
+    """Display an image with its loss and estimated probability."""
     fsize = max(1.5, image_size / 32)
 
     plt.figure(figsize=(fsize, fsize), dpi=100)
@@ -281,6 +298,7 @@ def show_image_eval(image_type, images, loss, image_size=32):
 
 
 def display_images(generated_images, image_size=32, dpi=100):
+    """Display generated images in a 2x2 grid."""
     fsize = max(2, image_size / 32)
 
     rows, cols = 2, 2
@@ -309,30 +327,22 @@ def display_images(generated_images, image_size=32, dpi=100):
 
 
 def normalize(image):
-    """
-    Normalizes a tensor image from range [0, 1] to [-1, 1]
-    """
+    """Normalize a tensor image from [0, 1] to [-1, 1]."""
     return (image - 0.5) / 0.5
 
 
 def denormalize(tensor):
-    """
-    Denormalizes a tensor image from range [-1, 1] to [0, 1]
-    for proper display with matplotlib.
-    """
-    # Inverse operation of Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+    """Convert a normalized tensor image from [-1, 1] to [0, 1]."""
     tensor = tensor * 0.5 + 0.5
-    tensor = torch.clamp(tensor, 0, 1)  # Clamp values just in case
+    tensor = torch.clamp(tensor, 0, 1)
     return tensor
 
 
 class ImageManager:
-    """
-    Manages image and latent conversions, caching, and visualization
-    for the model, optimizing GPU memory by offloading the VAE.
-    """
+    """Manage image processing, latent caching, and visualization."""
 
     def __init__(self, logger, images_dir):
+        """Initialize the image manager and preprocessing transforms."""
         self.logger = logger
         self.images_dir = images_dir
         self.transform = transforms.Compose(
@@ -347,12 +357,15 @@ class ImageManager:
         )
 
     class VAEManager:
+        """Manage VAE loading and GPU memory allocation."""
+
         def __init__(self, model_name):
+            """Initialize the VAE manager."""
             self.model_name = model_name
             self.vae = None
 
         def create_vae(self):
-            """Create a VAE and keep it in GPU memory until program ends."""
+            """Load the pretrained VAE if it is not already initialized."""
             if self.vae is None:
                 self.vae = AutoencoderKL.from_pretrained(
                     self.model_name, torch_dtype=torch.float16
@@ -361,11 +374,11 @@ class ImageManager:
             return self.vae
 
         def __enter__(self):
-            """Context manager entry — create VAE if not already created."""
+            """Initialize the VAE when entering the context."""
             return self.create_vae()
 
         def __exit__(self, exc_type, exc_value, traceback):
-            """Context manager exit — delete VAE to free GPU."""
+            """Release the VAE and clear GPU cache when exiting the context."""
             if self.vae is not None:
                 del self.vae
                 self.vae = None
@@ -374,6 +387,7 @@ class ImageManager:
     def cache_latents_from_image_dataset(
         self, latent_dir, raw_crop_size, vae_model_name, latent_scale
     ):
+        """Encode image patches into latents and save them to disk."""
         if os.path.exists(latent_dir):
             self.logger.info(
                 f"{latent_dir} directory already exists. Skip to generate latent files"
@@ -395,7 +409,7 @@ class ImageManager:
                     images = images.to(common.DEVICE, dtype=torch.float16)
                     with torch.inference_mode():
                         latents = vae.encode(images).latent_dist.mode() * latent_scale
-                    # Save each latent separately
+
                     for latent in latents:
                         torch.save(latent.cpu(), f"{latent_dir}/latent_{counter}.pt")
                         counter += 1
@@ -405,6 +419,7 @@ class ImageManager:
     def cache_images_from_image_dataset(
         self, cropped_images_path, image_size, grayscale=False
     ):
+        """Generate and save cropped image tensors for later use."""
         cache_file = cropped_images_path
         if os.path.exists(cache_file):
             self.logger.info(
@@ -437,7 +452,10 @@ class ImageManager:
         self.logger.info(f"Saved {len(images)} images to {cache_file}")
 
     class LatentPatchDataset(Dataset):
+        """Load cached latent tensors and optionally extract random patches."""
+
         def __init__(self, latent_dir, crop_size=None):
+            """Initialize the dataset with cached latent file paths."""
             self.files = [
                 os.path.join(latent_dir, f)
                 for f in os.listdir(latent_dir)
@@ -446,9 +464,11 @@ class ImageManager:
             self.crop_size = crop_size
 
         def __len__(self):
+            """Return the number of cached latent files."""
             return len(self.files)
 
         def __getitem__(self, idx):
+            """Load a latent tensor and optionally crop a random patch."""
             latent = torch.load(self.files[idx])
 
             if self.crop_size:
@@ -462,14 +482,19 @@ class ImageManager:
             return latent
 
     class CachedImageDataset(Dataset):
+        """Provide access to cached images with optional transformations."""
+
         def __init__(self, images, transform=None):
+            """Initialize the dataset with images and an optional transform."""
             self.images = images
             self.transform = transform
 
         def __len__(self):
+            """Return the number of cached images."""
             return len(self.images)
 
         def __getitem__(self, idx):
+            """Retrieve an image and apply the optional transform."""
             image = self.images[idx]
             if self.transform is not None:
                 image = self.transform(image)
@@ -477,8 +502,7 @@ class ImageManager:
 
     @staticmethod
     def _to_pil(img_tensor):
-        """Convert a [C,H,W] tensor to a PIL Image."""
-
+        """Convert a [C, H, W] tensor into a PIL image."""
         img = img_tensor.detach().cpu().float()
         img = img.clamp(0, 1)
 
@@ -499,6 +523,7 @@ class ImageManager:
 
     @staticmethod
     def latent_to_image(latent_scale, vae, latent):
+        """Decode a latent tensor into a PIL image using the VAE."""
         latent = latent.unsqueeze(0).to(vae.device, dtype=torch.float16)
         with torch.no_grad():
             img = vae.decode(latent / latent_scale).sample
@@ -507,4 +532,5 @@ class ImageManager:
 
     @staticmethod
     def tensor_to_image(img_tensor):
+        """Convert an image tensor into a PIL image."""
         return ImageManager._to_pil(img_tensor)

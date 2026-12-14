@@ -9,11 +9,14 @@ import datetime
 
 
 def is_colab():
+    """Check whether the code is running in Google Colab."""
     return "COLAB_GPU" in os.environ
 
 
 @dataclass
 class Config:
+    """Store training, image processing, and environment configurations."""
+
     root_dir: str
     batch_size: int
     images_dir: str
@@ -26,11 +29,14 @@ class Config:
 
     @property
     def checkpoint_path(self):
+        """Return the path used to save model checkpoints."""
         return os.path.join(self.work_dir, "colorizer_sr.pt")
 
 
 def create_config() -> Config:
+    """Create environment-specific configuration settings."""
     content_drive: str = "/content/drive"
+
     if is_colab():
         root_dir = os.path.join(content_drive, "MyDrive")
         work_dir = os.path.join(root_dir, "ImageGenerator", "colorizer")
@@ -65,6 +71,7 @@ if is_colab():
 
 sys.path.append(config.work_dir)
 sys.path.append(config.root_dir)
+
 import common
 import image_utils
 import colorizer_common as cc
@@ -73,26 +80,34 @@ logger = common.create_logger()
 
 
 class CategoryEmbedding(nn.Module):
+    """Convert category labels into spatial feature representations."""
+
     def __init__(self, num_categories, channels, size=8):
+        """Initialize the category embedding layer."""
         super().__init__()
         self.embedding = nn.Embedding(num_categories, channels)
         self.size = size
 
     def forward(self, category):
+        """Expand category embeddings into spatial feature maps."""
         x = self.embedding(category)
         return x[:, :, None, None].expand(-1, -1, self.size, self.size)
 
 
 class FinalUpscaleBlock(nn.Module):
+    """Upscale feature maps using pixel shuffle and convolution layers."""
+
     def __init__(self, ch):
-        """
-        Final UNet upscaler.
-        Eliminates sawtooth artifacts while keeping lines sharp and unblurred.
-        """
+        """Initialize the final upscaling and RGB projection layers."""
         super().__init__()
 
         # The 5x5 kernel evaluates a wider local neighborhood to map smooth line trajectories.
-        self.pre_shuffle_conv = nn.Conv2d(ch, ch * 4, kernel_size=5, padding=2)
+        self.pre_shuffle_conv = nn.Conv2d(
+            ch,
+            ch * 4,
+            kernel_size=5,
+            padding=2,
+        )
         self.shuffle = nn.PixelShuffle(upscale_factor=2)
         self.act1 = nn.LeakyReLU(negative_slope=0.2, inplace=True)
 
@@ -105,16 +120,11 @@ class FinalUpscaleBlock(nn.Module):
         self.final_conv = nn.Conv2d(ch, 3, kernel_size=1)
 
     def forward(self, x):
-        """
-        Args:
-            x : Input feature map of shape [Batch, ch, H, W]
-        Returns:
-            torch.Tensor: Upscaled feature map of shape [Batch, ch, H*2, W*2]
-        """
-        # Execute the 2x Upscale Safely
+        """Upscale feature maps and generate the final RGB image."""
         x_shuffled = self.pre_shuffle_conv(x)
-        x_up = self.shuffle(x_shuffled)  # Dim now: [Batch, ch, H*2, W*2]
+        x_up = self.shuffle(x_shuffled)
         x_up = self.act1(x_up)
+
         x_features = self.conv1(x_up)
         x_features = self.act2(x_features)
 
@@ -131,29 +141,38 @@ class UNetColorizerSR(nn.Module):
     """
 
     class ConvBlock(nn.Module):
-        """Standard convolution block containing Conv2d, BatchNorm2d, and ReLU layers."""
+        """Apply convolution, batch normalization, and ReLU activation."""
 
         def __init__(self, in_channels, out_channels):
+            """Initialize the convolutional feature extraction block."""
             super().__init__()
+
             self.conv = nn.Sequential(
                 nn.Conv2d(
-                    in_channels, out_channels, kernel_size=3, padding=1, bias=False
+                    in_channels,
+                    out_channels,
+                    kernel_size=3,
+                    padding=1,
+                    bias=False,
                 ),
                 nn.BatchNorm2d(out_channels),
                 nn.ReLU(inplace=True),
             )
 
         def forward(self, x):
+            """Extract spatial features from the input tensor."""
             return self.conv(x)
 
     def __init__(self):
+        """Initialize encoder, conditioning, bottleneck, and decoder layers."""
         super().__init__()
+
         c0 = 256
         c1 = 128
         c2 = 128
         c3 = 256
         c4 = 512
-        bn = 1024  # bottleneck channels size
+        bn = 1024
         color_channels = 64
         category_channel = 64
         final_ch = c0
@@ -164,7 +183,10 @@ class UNetColorizerSR(nn.Module):
         # Multi-stage feature extraction and downsampling modules
         self.encoders = nn.ModuleList(
             [
-                UNetColorizerSR.ConvBlock(encoder_channels[i], encoder_channels[i + 1])
+                UNetColorizerSR.ConvBlock(
+                    encoder_channels[i],
+                    encoder_channels[i + 1],
+                )
                 for i in range(len(encoder_channels) - 1)
             ]
         )
@@ -174,12 +196,20 @@ class UNetColorizerSR(nn.Module):
             [nn.MaxPool2d(2) for _ in range(len(encoder_channels) - 2)]
         )
 
-        self.color_encoder_64 = self._create_color_encoder(color_channels, downsample=0)
-        self.color_encoder_8 = self._create_color_encoder(color_channels, downsample=3)
+        self.color_encoder_64 = self._create_color_encoder(
+            color_channels,
+            downsample=0,
+        )
+
+        self.color_encoder_8 = self._create_color_encoder(
+            color_channels,
+            downsample=3,
+        )
 
         # Bottleneck block combining encoder features with color and category conditioning
         self.bottleneck = UNetColorizerSR.ConvBlock(
-            bn + color_channels + category_channel, bn
+            bn + color_channels + category_channel,
+            bn,
         )
 
         # Extended channel configurations for the upsampling path
@@ -189,8 +219,16 @@ class UNetColorizerSR(nn.Module):
 
         self.up_samplers = nn.ModuleList(
             [
-                nn.ConvTranspose2d(in_ch, out_ch, kernel_size=2, stride=2)
-                for in_ch, out_ch in zip(decoder_input_channels, decoder_channels)
+                nn.ConvTranspose2d(
+                    in_ch,
+                    out_ch,
+                    kernel_size=2,
+                    stride=2,
+                )
+                for in_ch, out_ch in zip(
+                    decoder_input_channels,
+                    decoder_channels,
+                )
             ]
         )
 
@@ -206,12 +244,16 @@ class UNetColorizerSR(nn.Module):
                 )
             ]
         )
-        self.category_embedding = CategoryEmbedding(2, category_channel)
+
+        self.category_embedding = CategoryEmbedding(
+            2,
+            category_channel,
+        )
+
         self.final_block = FinalUpscaleBlock(final_ch)
 
     def _create_color_encoder(self, color_channels, downsample=0):
-        # downsample controls the number of 2× spatial reductions.
-        # For example, downsample=3 reduces 64×64 → 32×32 → 16×16 → 8×8.
+        """Create a color feature encoder with configurable spatial downsampling."""
         layers = [
             nn.Conv2d(3, 64, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
@@ -225,7 +267,7 @@ class UNetColorizerSR(nn.Module):
         return nn.Sequential(*layers)
 
     def forward(self, grayscale, color_hint, category):
-        # Feature extraction loop storing intermediate maps for skip connections
+        """Generate a high-resolution RGB image using color and category guidance."""
         skip_connections = []
         x = grayscale
 
@@ -244,8 +286,10 @@ class UNetColorizerSR(nn.Module):
         # Category embedding
         category_features = self.category_embedding(category)
 
-        # Combine encoder, color, and category features
-        bottleneck_input = torch.cat((x, hint_features, category_features), dim=1)
+        bottleneck_input = torch.cat(
+            (x, hint_features, category_features),
+            dim=1,
+        )
         x = self.bottleneck(bottleneck_input)
 
         # Color features at 64×64
@@ -271,22 +315,30 @@ class UNetColorizerSR(nn.Module):
 
 
 class CategoryDataset(torch.utils.data.Dataset):
+    """Associate each dataset image with its corresponding category label."""
+
     def __init__(self, dataset, category):
+        """Initialize the dataset and assign a category label."""
         self.dataset = dataset
         self.category = category
 
     def __len__(self):
+        """Return the number of images in the dataset."""
         return len(self.dataset)
 
     def __getitem__(self, idx):
+        """Return an image and its associated category label."""
         image, _ = self.dataset[idx]
         return image, self.category
 
 
 class ColorizerSRTrainer(cc.ColorizerTrainerBase):
+    """Manage category-conditioned colorization and super-resolution training."""
 
     def __init__(self, model, num_epochs):
+        """Initialize the model, datasets, loss functions, and training settings."""
         super().__init__(model, config.lr)
+
         self.step = 0
         self.criterion = image_utils.SRLoss(perceptual_weight=0.1)
         self.multi_loss_tracker = common.MultiLossTracker()
@@ -304,16 +356,23 @@ class ColorizerSRTrainer(cc.ColorizerTrainerBase):
             max_num_patches_per_image=1,
             keep_first_full_scale=False,
         )
-        image_dataloader_factory = cc.DataLoaderFactory(config, dataset_images)
+
+        image_dataloader_factory = cc.DataLoaderFactory(
+            config,
+            dataset_images,
+        )
         dataset_images = image_dataloader_factory.get_dataset()
 
-        paintings_dataloader_factory = cc.DataLoaderFactory(config, dataset_paintings)
+        paintings_dataloader_factory = cc.DataLoaderFactory(
+            config,
+            dataset_paintings,
+        )
         dataset_paintings = paintings_dataloader_factory.get_dataset()
 
         dataset = torch.utils.data.ConcatDataset(
             [
-                CategoryDataset(dataset_images, 0),  # image
-                CategoryDataset(dataset_paintings, 1),  # painting
+                CategoryDataset(dataset_images, 0),
+                CategoryDataset(dataset_paintings, 1),
             ]
         )
 
@@ -326,16 +385,26 @@ class ColorizerSRTrainer(cc.ColorizerTrainerBase):
         self.checkpoint_path = config.checkpoint_path
 
     def train_step(self, real, category, epoch):
+        """Perform one optimization step using image, color, and category inputs."""
         real = real.to(common.DEVICE)
         category = category.to(common.DEVICE)
 
-        # Extract grayscale target and generate 8x8 low-res color hint
-        gray = T.functional.rgb_to_grayscale(real, num_output_channels=1)
-        # Downsample grayscale input to 256×256
-        gray = F.interpolate(gray, size=(256, 256), mode="area")
+        gray = T.functional.rgb_to_grayscale(
+            real,
+            num_output_channels=1,
+        )
 
-        # Generate 64×64 color hint for the multi-scale color encoders
-        hint = F.interpolate(real, size=(64, 64), mode="area")
+        gray = F.interpolate(
+            gray,
+            size=(256, 256),
+            mode="area",
+        )
+
+        hint = F.interpolate(
+            real,
+            size=(64, 64),
+            mode="area",
+        )
 
         # Predict the full RGB reconstruction using our hint-guided model
         pred_rgb = self.model(gray, hint, category)
@@ -343,6 +412,7 @@ class ColorizerSRTrainer(cc.ColorizerTrainerBase):
         # Calculate reconstruction mean squared error
         mse_loss = ((pred_rgb - real) ** 2).mean()
         sr_loss = self.criterion(pred_rgb, real)
+
         mse_weight = 7
         loss = mse_loss * mse_weight + sr_loss
 
@@ -364,10 +434,16 @@ class ColorizerSRTrainer(cc.ColorizerTrainerBase):
                     pred_rgb = self.model(gray, hint, category)
 
             self.save_checkpoint()
+
             current_lr = self.optimizer.param_groups[0]["lr"]
             now = datetime.datetime.now()
+
             logger.info(f"Current date and time: {now.strftime('%Y-%m-%d %H:%M:%S')}")
-            avg_loss = self.multi_loss_tracker.calculate_loss("loss", loss.item())
+
+            avg_loss = self.multi_loss_tracker.calculate_loss(
+                "loss",
+                loss.item(),
+            )
 
             logger.info(
                 f"Epoch: {epoch + 1}/{self.num_epochs}\n"
@@ -395,18 +471,26 @@ class ColorizerSRTrainer(cc.ColorizerTrainerBase):
         return
 
     def train(self):
+        """Run the training loop over all configured epochs."""
         for epoch in range(self.num_epochs):
             for real, category in self.dataloader:
                 self.train_step(real, category, epoch)
 
 
 def train():
+    """Initialize the colorizer model and start training."""
     model = UNetColorizerSR().to(common.DEVICE)
-    trainer = ColorizerSRTrainer(model, num_epochs=100000)
+
+    trainer = ColorizerSRTrainer(
+        model,
+        num_epochs=100000,
+    )
+
     trainer.load_or_init()
     trainer.train()
 
 
 if __name__ == "__main__":
+    """Configure logging and launch the training process."""
     logger.info(f"Batch size: {config.batch_size}")
     train()

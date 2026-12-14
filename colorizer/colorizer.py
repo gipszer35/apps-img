@@ -9,11 +9,14 @@ import datetime
 
 
 def is_colab():
+    """Check whether the code is running in Google Colab."""
     return "COLAB_GPU" in os.environ
 
 
 @dataclass
 class Config:
+    """Store image processing, training, and environment configurations."""
+
     root_dir: str
     batch_size: int
     images_dir: str
@@ -25,11 +28,14 @@ class Config:
 
     @property
     def checkpoint_path(self):
+        """Return the path used to save model checkpoints."""
         return os.path.join(self.work_dir, "colorizer_512x512.pt")
 
 
 def create_config() -> Config:
+    """Create environment-specific configuration settings."""
     content_drive: str = "/content/drive"
+
     if is_colab():
         root_dir = os.path.join(content_drive, "MyDrive")
         work_dir = os.path.join(root_dir, "ImageGenerator", "colorizer")
@@ -60,6 +66,7 @@ if is_colab():
 
 sys.path.append(config.work_dir)
 sys.path.append(config.root_dir)
+
 import common
 import image_utils
 import colorizer_common as cc
@@ -75,29 +82,38 @@ class UNetColorizer(nn.Module):
     """
 
     class ConvBlock(nn.Module):
-        """Standard convolution block containing Conv2d, BatchNorm2d, and ReLU layers."""
+        """Apply convolution, batch normalization, and ReLU activation."""
 
         def __init__(self, in_channels, out_channels):
+            """Initialize the convolutional feature extraction block."""
             super().__init__()
+
             self.conv = nn.Sequential(
                 nn.Conv2d(
-                    in_channels, out_channels, kernel_size=3, padding=1, bias=False
+                    in_channels,
+                    out_channels,
+                    kernel_size=3,
+                    padding=1,
+                    bias=False,
                 ),
                 nn.BatchNorm2d(out_channels),
                 nn.ReLU(inplace=True),
             )
 
         def forward(self, x):
+            """Extract spatial features from the input tensor."""
             return self.conv(x)
 
     def __init__(self):
+        """Initialize encoder, color guidance, bottleneck, and decoder layers."""
         super().__init__()
+
         c1 = 64
         c2 = 128
         c3 = 256
         c4 = 512
         c5 = 1024
-        bn = 1024 + 512  # bottleneck channels size
+        bn = 1024 + 512
 
         # Extended channel configurations for the 6-stage downsampling path
         encoder_channels = [1, c1, c2, c3, c4, c5, bn]
@@ -105,7 +121,10 @@ class UNetColorizer(nn.Module):
         # Multi-stage feature extraction and downsampling modules
         self.encoders = nn.ModuleList(
             [
-                UNetColorizer.ConvBlock(encoder_channels[i], encoder_channels[i + 1])
+                UNetColorizer.ConvBlock(
+                    encoder_channels[i],
+                    encoder_channels[i + 1],
+                )
                 for i in range(len(encoder_channels) - 1)
             ]
         )
@@ -129,8 +148,16 @@ class UNetColorizer(nn.Module):
         # Spatial upsampling modules via transposed convolutions
         self.up_samplers = nn.ModuleList(
             [
-                nn.ConvTranspose2d(in_ch, out_ch, kernel_size=2, stride=2)
-                for in_ch, out_ch in zip([bn] + decoder_channels[:-1], decoder_channels)
+                nn.ConvTranspose2d(
+                    in_ch,
+                    out_ch,
+                    kernel_size=2,
+                    stride=2,
+                )
+                for in_ch, out_ch in zip(
+                    [bn] + decoder_channels[:-1],
+                    decoder_channels,
+                )
             ]
         )
 
@@ -151,7 +178,8 @@ class UNetColorizer(nn.Module):
         self.final_conv = nn.Conv2d(c1, 3, kernel_size=1)
 
     def forward(self, grayscale, color_hint):
-        # 1. Feature extraction loop storing intermediate maps for skip connections
+        """Reconstruct an RGB image using grayscale input and color guidance."""
+
         skip_connections = []
         x = grayscale
 
@@ -160,14 +188,21 @@ class UNetColorizer(nn.Module):
             skip_connections.append(s)
             x = pool(s)
 
-        # 2. Process external color guidance and concatenate at the lowest resolution
+        # Process external color guidance and concatenate at the lowest resolution
         hint_features = self.color_encoder(color_hint)
-        bottleneck_input = torch.cat((x, hint_features), dim=1)
+
+        bottleneck_input = torch.cat(
+            (x, hint_features),
+            dim=1,
+        )
+
         x = self.bottleneck(bottleneck_input)
 
-        # 3. Reconstruction loop combining upsampled features with corresponding skip maps
+        # Reconstruction loop combining upsampled features with corresponding skip maps
         for up, dec, s in zip(
-            self.up_samplers, self.decoders, reversed(skip_connections)
+            self.up_samplers,
+            self.decoders,
+            reversed(skip_connections),
         ):
             x = up(x)
             x = torch.cat((x, s), dim=1)
@@ -178,10 +213,14 @@ class UNetColorizer(nn.Module):
 
 
 class ColorizerTrainer(cc.ColorizerTrainerBase):
+    """Manage colorizer training, loss tracking, and image visualization."""
 
     def __init__(self, model, num_epochs):
+        """Initialize the model, dataset, optimizer settings, and trainer."""
         super().__init__(model, config.lr)
+
         self.step = 0
+
         self.criterion = image_utils.SRLoss(perceptual_weight=0.1)
         self.multi_loss_tracker = image_utils.MultiLossTracker()
 
@@ -191,6 +230,7 @@ class ColorizerTrainer(cc.ColorizerTrainerBase):
             max_num_patches_per_image=1,
             keep_first_full_scale=False,
         )
+
         dataloader_factory = cc.DataLoaderFactory(config, dataset)
         self.dataloader = dataloader_factory.get_dataloader()
 
@@ -200,17 +240,26 @@ class ColorizerTrainer(cc.ColorizerTrainerBase):
         self.checkpoint_path = config.checkpoint_path
 
     def train_step(self, real, epoch):
+        """Perform one optimization step using grayscale and color guidance."""
         real = real.to(common.DEVICE)
 
-        # Extract grayscale target and generate 8x8 low-res color hint
-        gray = T.functional.rgb_to_grayscale(real, num_output_channels=1)
-        hint = F.interpolate(real, size=(8, 8), mode="area")
+        gray = T.functional.rgb_to_grayscale(
+            real,
+            num_output_channels=1,
+        )
+
+        hint = F.interpolate(
+            real,
+            size=(8, 8),
+            mode="area",
+        )
 
         # Predict the full RGB reconstruction using our hint-guided model
         pred_rgb = self.model(gray, hint)
         # Calculate reconstruction mean squared error
         mse_loss = ((pred_rgb - real) ** 2).mean()
         sr_loss = self.criterion(pred_rgb, real)
+
         loss = mse_loss * 7 + sr_loss
 
         avg_loss = self.multi_loss_tracker.calculate_loss("loss", loss)
@@ -230,10 +279,16 @@ class ColorizerTrainer(cc.ColorizerTrainerBase):
                 pred_rgb = self.model(gray, hint)
 
             self.save_checkpoint()
+
             current_lr = self.optimizer.param_groups[0]["lr"]
             now = datetime.datetime.now()
+
             logger.info(f"Current date and time: {now.strftime('%Y-%m-%d %H:%M:%S')}")
-            avg_loss = self.multi_loss_tracker.calculate_loss("loss", loss.item())
+
+            avg_loss = self.multi_loss_tracker.calculate_loss(
+                "loss",
+                loss.item(),
+            )
 
             logger.info(
                 f"Epoch: {epoch + 1}/{self.num_epochs}\n"
@@ -258,18 +313,26 @@ class ColorizerTrainer(cc.ColorizerTrainerBase):
         return
 
     def train(self):
+        """Run the training loop over all configured epochs."""
         for epoch in range(self.num_epochs):
             for real, _ in self.dataloader:
                 self.train_step(real, epoch)
 
 
 def train():
+    """Initialize the colorizer model and start training."""
     model = UNetColorizer().to(common.DEVICE)
-    trainer = ColorizerTrainer(model, num_epochs=100000)
+
+    trainer = ColorizerTrainer(
+        model,
+        num_epochs=100000,
+    )
+
     trainer.load_or_init()
     trainer.train()
 
 
 if __name__ == "__main__":
+    """Configure logging and launch the training process."""
     logger.info(f"Batch size: {config.batch_size}")
     train()

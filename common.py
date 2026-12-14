@@ -10,6 +10,7 @@ print(f"Using device: {DEVICE}")
 
 
 def save_checkpoint(model, optimizer, path):
+    """Save model and optimizer states to a checkpoint file."""
     torch.save(
         {
             "model_state_dict": model.state_dict(),
@@ -20,6 +21,7 @@ def save_checkpoint(model, optimizer, path):
 
 
 def load_checkpoint(model, optimizer, path):
+    """Load model and optimizer states from a checkpoint file."""
     checkpoint = torch.load(path, map_location=DEVICE)
     model.load_state_dict(checkpoint["model_state_dict"])
     print(f"Loaded model from: {path}")
@@ -33,7 +35,7 @@ def load_checkpoint(model, optimizer, path):
 
 
 def load_checkpoint_if_exists(model, optimizer, path):
-
+    """Load an existing checkpoint or keep the initialized model."""
     if os.path.exists(path):
         print("Load checkpoint")
         load_checkpoint(model, optimizer, path)
@@ -43,9 +45,10 @@ def load_checkpoint_if_exists(model, optimizer, path):
 
 
 def print_parameter_summary(model, detailed=True):
+    """Display model parameter information."""
 
     def print_basic_summary():
-        # Prints the structural overview: names, shapes, and counts
+        """Print parameter names, shapes, and counts."""
         print(f"{'Parameter':40s} {'Shape':20s} {'# Params'}")
         print("-" * 70)
         total = 0
@@ -58,6 +61,7 @@ def print_parameter_summary(model, detailed=True):
         print("\n" + "=" * 80 + "\n")
 
     def print_detailed_stats():
+        """Print detailed statistics for model parameters."""
         header = f"{'Parameter':40s} {'Type':12s} {'Req Grad':10s} {'Mean':10s} {'Std':10s} {'Min':10s} {'Max':10s}"
         print(header)
         print("-" * len(header))
@@ -78,10 +82,9 @@ def print_parameter_summary(model, detailed=True):
                 dtype_str = str(p.dtype).split(".")[-1]
                 req_grad_str = "True" if p.requires_grad else "False"
 
-                # Compute statistics safely
                 p_flat = p.detach().cpu().float()
                 p_mean = p_flat.mean().item()
-                p_std = p_flat.std().item()  # Standard Deviation
+                p_std = p_flat.std().item()
                 p_min = p_flat.min().item()
                 p_max = p_flat.max().item()
 
@@ -100,11 +103,15 @@ def print_parameter_summary(model, detailed=True):
 
 
 class GaussianNoise(nn.Module):
+    """Apply Gaussian noise to the input tensor."""
+
     def __init__(self, sigma=0.1):
+        """Initialize the Gaussian noise layer."""
         super().__init__()
         self.sigma = sigma
 
     def forward(self, x):
+        """Apply noise during the forward pass."""
         if self.sigma > 0:
             noise = torch.randn_like(x)
             return x * (1 - self.sigma) + noise * self.sigma
@@ -112,11 +119,15 @@ class GaussianNoise(nn.Module):
 
 
 class MultiLossTracker:
+    """Track and calculate moving averages of multiple loss values."""
+
     def __init__(self, maxlen=1000):
+        """Initialize loss history with a maximum buffer size."""
         self.maxlen = maxlen
-        self.queues = {}  # stores name -> deque
+        self.queues = {}
 
     def calculate_loss(self, loss_name, loss_value):
+        """Calculate the average of recent values for a given loss."""
         if loss_name not in self.queues:
             self.queues[loss_name] = deque(maxlen=self.maxlen)
 
@@ -129,10 +140,10 @@ class MultiLossTracker:
 
 
 def create_logger():
+    """Create and configure the application logger."""
     logger = logging.getLogger(__name__)
     logger.setLevel(logging.INFO)
 
-    # always reset in notebooks (Colab/IPython safe)
     if logger.hasHandlers():
         logger.handlers.clear()
 
@@ -141,15 +152,13 @@ def create_logger():
     handler.setFormatter(formatter)
 
     logger.addHandler(handler)
-    logger.propagate = False  # prevents duplicate root logs
+    logger.propagate = False
 
     return logger
 
 
 def cosine_beta_schedule(timesteps, s=0.008):
-    """
-    Cosine schedule as proposed in https://arxiv.org
-    """
+    """Generate a cosine beta schedule for the diffusion process."""
     steps = timesteps + 1
     x = torch.linspace(0, timesteps, steps)
     alphas_cumprod = torch.cos(((x / timesteps) + s) / (1 + s) * math.pi * 0.5) ** 2
@@ -159,11 +168,10 @@ def cosine_beta_schedule(timesteps, s=0.008):
 
 
 class TimestepEmbedder(nn.Module):
-    """
-    Embeds scalar timesteps into vector representations.
-    """
+    """Convert scalar timesteps into vector embeddings."""
 
     def __init__(self, hidden_size, frequency_embedding_size=256):
+        """Initialize the timestep embedding network."""
         super().__init__()
         self.mlp = nn.Sequential(
             nn.Linear(frequency_embedding_size, hidden_size, bias=True),
@@ -173,13 +181,7 @@ class TimestepEmbedder(nn.Module):
         self.frequency_embedding_size = frequency_embedding_size
 
     def timestep_embedding(self, t, max_period=10000):
-        """
-        Create sinusoidal timestep embeddings.
-        :param t: a 1-D Tensor of N indices, one per batch element.
-                        These may be fractional.
-        :param max_period: controls the minimum frequency of the embeddings.
-        :return: an (N, D) Tensor of positional embeddings.
-        """
+        """Generate sinusoidal embeddings for the given timesteps."""
         half = self.frequency_embedding_size // 2
         freqs = torch.exp(
             -math.log(max_period)
@@ -195,6 +197,7 @@ class TimestepEmbedder(nn.Module):
         return embedding
 
     def forward(self, t):
+        """Generate timestep embeddings using the MLP."""
         t_freq = self.timestep_embedding(t)
         t_emb = self.mlp(t_freq)
         return t_emb

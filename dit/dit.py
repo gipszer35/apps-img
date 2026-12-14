@@ -24,7 +24,7 @@ class Environment:
     _instance = None  # Stores the single global instance
 
     def __new__(cls):
-        """Ensures only one instance of Environment is ever created (Singleton)."""
+        """Ensures only one instance of Environment is ever created."""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialize()
@@ -43,11 +43,17 @@ class Environment:
         else:
             self.root_dir = os.path.expanduser("~/work")
             self.apps_img = os.path.join(self.root_dir, "apps-img")
-            self.images_dir = os.path.join(self.apps_img, "images", "my-images")
+            self.images_dir = os.path.join(
+                self.apps_img, "images", "my-images"
+            )
+
         self.work_dir = os.path.join(self.apps_img, "dit")
 
-        # Update sys.path so Python knows where to look for imports
-        sys.path.extend([self.root_dir, self.apps_img, self.work_dir])
+        sys.path.extend([
+            self.root_dir,
+            self.apps_img,
+            self.work_dir,
+        ])
 
         # Import the modules inside and inject them into the global namespace
         import common
@@ -59,7 +65,6 @@ class Environment:
     def _mount_colab(self):
         if not os.path.ismount(self.content_drive):
             from google.colab import drive
-
             drive.mount(self.content_drive)
 
 
@@ -103,21 +108,21 @@ class DiTConfig:
 
         env = Environment()
 
-        # Inject the mandatory environment paths
-        kwargs.update(
-            {
-                "work_dir": env.work_dir,
-                "images_dir": env.images_dir,
-                "content_drive": env.content_drive,
-            }
-        )
+        kwargs.update({
+            "work_dir": env.work_dir,
+            "images_dir": env.images_dir,
+            "content_drive": env.content_drive,
+        })
 
         # Defaults that depend on runtime environment
         kwargs.setdefault("batch_size", 96 if env.is_colab else 2)
 
         # Dynamically loop through all defined fields in the class
         for field in dataclasses.fields(cls):
-            if field.name not in kwargs and field.default is not dataclasses.MISSING:
+            if (
+                field.name not in kwargs
+                and field.default is not dataclasses.MISSING
+            ):
                 kwargs[field.name] = field.default
 
         # Dynamic fallback: if max_train_timestep wasn't specified, fall back to num_timesteps
@@ -132,24 +137,45 @@ class DiTConfig:
 
     @property
     def latent_image_dir(self) -> str:
-        return os.path.join(self.out_dir, "temp_dir_for_latents")
+        return os.path.join(
+            self.out_dir,
+            "temp_dir_for_latents"
+        )
 
     @property
     def dit_checkpoint_path(self) -> str:
-        return os.path.join(self.out_dir, self.checkpoint_name)
+        return os.path.join(
+            self.out_dir,
+            self.checkpoint_name
+        )
 
     @property
     def cropped_images_path(self) -> str:
-        return os.path.join(self.out_dir, f"cropped_{self.image_size}.pt")
+        return os.path.join(
+            self.out_dir,
+            f"cropped_{self.image_size}.pt"
+        )
 
     @property
     def input_shape(self) -> tuple:
         if self.use_latent:
-            return (4, self.latent_image_size, self.latent_image_size)
+            return (
+                4,
+                self.latent_image_size,
+                self.latent_image_size
+            )
         elif self.grayscale:
-            return (1, self.image_size, self.image_size)
+            return (
+                1,
+                self.image_size,
+                self.image_size
+            )
         else:
-            return (3, self.image_size, self.image_size)
+            return (
+                3,
+                self.image_size,
+                self.image_size
+            )
 
 
 class TimestepEmbedder(nn.Module):
@@ -157,13 +183,27 @@ class TimestepEmbedder(nn.Module):
     Embeds scalar timesteps into vector representations.
     """
 
-    def __init__(self, hidden_size, frequency_embedding_size=256):
+    def __init__(
+        self,
+        hidden_size,
+        frequency_embedding_size=256
+    ):
         super().__init__()
+
         self.mlp = nn.Sequential(
-            nn.Linear(frequency_embedding_size, hidden_size, bias=True),
+            nn.Linear(
+                frequency_embedding_size,
+                hidden_size,
+                bias=True
+            ),
             nn.SiLU(),
-            nn.Linear(hidden_size, hidden_size, bias=True),
+            nn.Linear(
+                hidden_size,
+                hidden_size,
+                bias=True
+            ),
         )
+
         self.frequency_embedding_size = frequency_embedding_size
 
     def timestep_embedding(self, t, max_period=10000):
@@ -175,17 +215,33 @@ class TimestepEmbedder(nn.Module):
         :return: an (N, D) Tensor of positional embeddings.
         """
         half = self.frequency_embedding_size // 2
+
         freqs = torch.exp(
             -math.log(max_period)
-            * torch.arange(start=0, end=half, dtype=torch.float32)
+            * torch.arange(
+                start=0,
+                end=half,
+                dtype=torch.float32
+            )
             / half
         ).to(device=t.device)
+
         args = t[:, None].float() * freqs[None]
-        embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
+
+        embedding = torch.cat(
+            [torch.cos(args), torch.sin(args)],
+            dim=-1
+        )
+
         if self.frequency_embedding_size % 2:
             embedding = torch.cat(
-                [embedding, torch.zeros_like(embedding[:, :1])], dim=-1
+                [
+                    embedding,
+                    torch.zeros_like(embedding[:, :1])
+                ],
+                dim=-1
             )
+
         return embedding
 
     def forward(self, t):
@@ -199,96 +255,198 @@ class DiTBlock(nn.Module):
     A DiT block with adaptive layer norm zero (adaLN-Zero) conditioning.
     """
 
-    def __init__(self, hidden_size, config, mlp_ratio=4.0, **block_kwargs):
+    def __init__(
+        self,
+        hidden_size,
+        config,
+        mlp_ratio=4.0,
+        **block_kwargs
+    ):
         super().__init__()
-        self.norm1 = nn.LayerNorm(hidden_size, elementwise_affine=False, eps=1e-6)
-        self.attn = Attention(
-            hidden_size, num_heads=config.num_heads, qkv_bias=True, **block_kwargs
+
+        self.norm1 = nn.LayerNorm(
+            hidden_size,
+            elementwise_affine=False,
+            eps=1e-6
         )
-        self.norm2 = nn.LayerNorm(hidden_size, elementwise_affine=False, eps=1e-6)
+
+        self.attn = Attention(
+            hidden_size,
+            num_heads=config.num_heads,
+            qkv_bias=True,
+            **block_kwargs
+        )
+
+        self.norm2 = nn.LayerNorm(
+            hidden_size,
+            elementwise_affine=False,
+            eps=1e-6
+        )
+
         mlp_hidden_dim = int(hidden_size * mlp_ratio)
+
         approx_gelu = lambda: nn.GELU(approximate="tanh")
+
         self.mlp = Mlp(
             in_features=hidden_size,
             hidden_features=mlp_hidden_dim,
             act_layer=approx_gelu,
             drop=0,
         )
+
         self.adaLN_modulation = nn.Sequential(
-            nn.SiLU(), nn.Linear(hidden_size, 6 * hidden_size, bias=True)
+            nn.SiLU(),
+            nn.Linear(hidden_size, 6 * hidden_size, bias=True)
         )
 
     def modulate(self, x, shift, scale):
         return x * (1 + scale.unsqueeze(1)) + shift.unsqueeze(1)
 
     def forward(self, x, c):
-        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (
-            self.adaLN_modulation(c).chunk(6, dim=1)
-        )
+        (
+            shift_msa,
+            scale_msa,
+            gate_msa,
+            shift_mlp,
+            scale_mlp,
+            gate_mlp,
+        ) = self.adaLN_modulation(c).chunk(6, dim=1)
+
         x = x + gate_msa.unsqueeze(1) * self.attn(
-            self.modulate(self.norm1(x), shift_msa, scale_msa)
+            self.modulate(
+                self.norm1(x),
+                shift_msa,
+                scale_msa
+            )
         )
+
         x = x + gate_mlp.unsqueeze(1) * self.mlp(
-            self.modulate(self.norm2(x), shift_mlp, scale_mlp)
+            self.modulate(
+                self.norm2(x),
+                shift_mlp,
+                scale_mlp
+            )
         )
+
         return x
 
 
 class DiffusionTransformer(nn.Module):
+
     def __init__(self, config, n_classes=10):
         super().__init__()
+
         self.config = config
+
         patch = config.patch
         channels, H, W = config.input_shape
         dim = config.dim
-        self.channels = channels
-        self.time_embedder = TimestepEmbedder(dim)
-        self.pos_emb = nn.Parameter(torch.randn(1, H * W // (patch * patch), dim))
-        self.patch_embed = nn.Conv2d(channels, dim, patch, patch)
 
-        # Class embedding
+        self.channels = channels
+
+        self.time_embedder = TimestepEmbedder(dim)
+
+        self.pos_emb = nn.Parameter(
+            torch.randn(
+                1,
+                H * W // (patch * patch),
+                dim
+            )
+        )
+
+        self.patch_embed = nn.Conv2d(
+            channels,
+            dim,
+            patch,
+            patch
+        )
+
         self.class_emb = nn.Embedding(n_classes, dim)
 
-        self.blocks = nn.ModuleList(
-            [DiTBlock(dim, config) for _ in range(config.depth)]
+        self.blocks = nn.ModuleList([
+            DiTBlock(dim, config)
+            for _ in range(config.depth)
+        ])
+
+        self.unpatch = nn.ConvTranspose2d(
+            dim,
+            channels,
+            patch,
+            patch
         )
-        self.unpatch = nn.ConvTranspose2d(dim, channels, patch, patch)
+
         self.initialize_weights()
 
     def initialize_weights(self):
+
         nn.init.xavier_uniform_(self.patch_embed.weight)
+
         if self.patch_embed.bias is not None:
             nn.init.zeros_(self.patch_embed.bias)
 
         if hasattr(self, "class_emb"):
-            nn.init.normal_(self.class_emb.weight, std=0.02)
+            nn.init.normal_(
+                self.class_emb.weight,
+                std=0.02
+            )
 
-        nn.init.normal_(self.pos_emb, std=0.02)
+        nn.init.normal_(
+            self.pos_emb,
+            std=0.02
+        )
 
         for block in self.blocks:
-            # Attention projections
-            nn.init.xavier_uniform_(block.attn.qkv.weight)
-            nn.init.xavier_uniform_(block.attn.proj.weight)
-            nn.init.zeros_(block.attn.proj.bias)
 
-            # MLP
-            nn.init.xavier_uniform_(block.mlp.fc1.weight)
-            nn.init.xavier_uniform_(block.mlp.fc2.weight)
-            nn.init.zeros_(block.mlp.fc1.bias)
-            nn.init.zeros_(block.mlp.fc2.bias)
+            nn.init.xavier_uniform_(
+                block.attn.qkv.weight
+            )
 
-            # Very important for adaLN-Zero:
-            # Initialize modulation layer to zero
-            nn.init.zeros_(block.adaLN_modulation[1].weight)
-            nn.init.zeros_(block.adaLN_modulation[1].bias)
+            nn.init.xavier_uniform_(
+                block.attn.proj.weight
+            )
 
-        nn.init.xavier_uniform_(self.unpatch.weight)
+            nn.init.zeros_(
+                block.attn.proj.bias
+            )
+
+            nn.init.xavier_uniform_(
+                block.mlp.fc1.weight
+            )
+
+            nn.init.xavier_uniform_(
+                block.mlp.fc2.weight
+            )
+
+            nn.init.zeros_(
+                block.mlp.fc1.bias
+            )
+
+            nn.init.zeros_(
+                block.mlp.fc2.bias
+            )
+
+            # Initialize adaLN modulation to zero.
+            nn.init.zeros_(
+                block.adaLN_modulation[1].weight
+            )
+
+            nn.init.zeros_(
+                block.adaLN_modulation[1].bias
+            )
+
+        nn.init.xavier_uniform_(
+            self.unpatch.weight
+        )
+
         if self.unpatch.bias is not None:
             nn.init.zeros_(self.unpatch.bias)
 
     def forward(self, x_t, t, image_class=None):
+
         B = x_t.size(0)
+
         x = self.patch_embed(x_t).flatten(2).transpose(1, 2)
+
         x = x + self.pos_emb
 
         time_emb = self.time_embedder(t)
@@ -301,18 +459,37 @@ class DiffusionTransformer(nn.Module):
 
         for blk in self.blocks:
             x = blk(x, c)
-        B, N, channels = x.shape  # N = num_tokens
-        H_patch = W_patch = int(N**0.5)  # assume square layout of patches
-        x = x.transpose(1, 2).reshape(B, channels, H_patch, W_patch)
+
+        B, N, channels = x.shape
+
+        H_patch = W_patch = int(N**0.5)
+
+        x = x.transpose(1, 2).reshape(
+            B,
+            channels,
+            H_patch,
+            W_patch
+        )
+
         x = self.unpatch(x)
+
         return x
 
 
 class ImageGenerator:
-    def __init__(self, config: DiTConfig, ema_model, betas, alphas, get_alpha_bar_fn):
+
+    def __init__(
+        self,
+        config: DiTConfig,
+        ema_model,
+        betas,
+        alphas,
+        get_alpha_bar_fn
+    ):
         """
         Handles inference tasks by reusing a centralized denoising loop.
         """
+
         self.config = config
         self.ema = ema_model
         self.betas = betas
@@ -320,24 +497,42 @@ class ImageGenerator:
         self.get_alpha_bar = get_alpha_bar_fn
 
     def _denoise_loop(
-        self, x_t: torch.Tensor, start_t: int, image_class=None
+        self,
+        x_t: torch.Tensor,
+        start_t: int,
+        image_class=None
     ) -> torch.Tensor:
-        """Centralized DDPM loop that denoises x_t from start_t down to 0."""
+
         was_training = self.ema.training
         self.ema.eval()
+
         B = x_t.size(0)
 
         with torch.inference_mode():
+
             for t in reversed(range(start_t)):
-                t_tensor = torch.full((B,), t, device=common.DEVICE, dtype=torch.long)
-                pred_noise = self.ema(x_t, t_tensor, image_class=image_class)
+
+                t_tensor = torch.full(
+                    (B,),
+                    t,
+                    device=common.DEVICE,
+                    dtype=torch.long
+                )
+
+                pred_noise = self.ema(
+                    x_t,
+                    t_tensor,
+                    image_class=image_class
+                )
 
                 alpha_t = self.alphas[t]
                 alpha_bar_t = self.get_alpha_bar(t)
                 beta_t = self.betas[t]
 
                 mean = (1 / torch.sqrt(alpha_t)) * (
-                    x_t - (beta_t / torch.sqrt(1 - alpha_bar_t)) * pred_noise
+                    x_t
+                    - (beta_t / torch.sqrt(1 - alpha_bar_t))
+                    * pred_noise
                 )
 
                 if t > 0:
@@ -349,37 +544,66 @@ class ImageGenerator:
             self.ema.train()
 
         x_t = x_t.squeeze(0).cpu()
+
         return x_t
 
     def from_pure_noise(self, image_class=None) -> torch.Tensor:
-        """Generates a completely new image starting from pure Gaussian noise."""
-        B = 1
-        C, H, W = self.config.input_shape
-        x_t = torch.randn(B, C, H, W, device=common.DEVICE)
+        """Generates a completely new image from pure Gaussian noise."""
 
-        # Denoise through the entire scheduled timeline
-        return self._denoise_loop(
-            x_t, start_t=self.config.num_timesteps, image_class=image_class
+        B = 1
+
+        C, H, W = self.config.input_shape
+
+        x_t = torch.randn(
+            B,
+            C,
+            H,
+            W,
+            device=common.DEVICE
         )
 
-    def refine_image(self, real: torch.Tensor, image_class=None) -> torch.Tensor:
-        """Injects noise up to max_train_timestep and refines it using the model."""
+        return self._denoise_loop(
+            x_t,
+            start_t=self.config.num_timesteps,
+            image_class=image_class
+        )
+
+    def refine_image(
+        self,
+        real: torch.Tensor,
+        image_class=None
+    ) -> torch.Tensor:
+        """Injects noise up to max_train_timestep and refines it."""
+
         x0 = real.to(common.DEVICE)
+
         if x0.dim() == 3:
             x0 = x0.unsqueeze(0)
+
         B = x0.size(0)
 
         start_t = self.config.max_train_timestep - 1
-        t_tensor = torch.full((B,), start_t, device=common.DEVICE, dtype=torch.long)
 
-        # Add controlled diffusion noise
+        t_tensor = torch.full(
+            (B,),
+            start_t,
+            device=common.DEVICE,
+            dtype=torch.long
+        )
+
         noise = torch.randn_like(x0)
-        a_bar = self.get_alpha_bar(t_tensor)
-        x_t = torch.sqrt(a_bar) * x0 + torch.sqrt(1 - a_bar) * noise
 
-        # Denoise only from the restricted maximum timestep down to 0
+        a_bar = self.get_alpha_bar(t_tensor)
+
+        x_t = (
+            torch.sqrt(a_bar) * x0
+            + torch.sqrt(1 - a_bar) * noise
+        )
+
         return self._denoise_loop(
-            x_t, start_t=self.config.max_train_timestep, image_class=image_class
+            x_t,
+            start_t=self.config.max_train_timestep,
+            image_class=image_class
         )
 
 
@@ -390,226 +614,489 @@ class DiffusionTrainer:
         self.logger = logger
 
         if not os.path.exists(self.config.out_dir):
-            self.logger.info(f"Creating output directory: {self.config.out_dir}")
+            self.logger.info(
+                f"Creating output directory: {self.config.out_dir}"
+            )
             os.makedirs(self.config.out_dir, exist_ok=True)
 
-        self.image_manager = image_utils.ImageManager(logger, config.images_dir)
+        self.image_manager = image_utils.ImageManager(
+            logger,
+            config.images_dir
+        )
+
         self.dataloader = self.get_dataloader()
 
         self.num_epochs = config.num_epochs
         self.checkpoint_path = config.dit_checkpoint_path
-        self.betas = self.cosine_schedule(config.num_timesteps).to(common.DEVICE)
+
+        self.betas = self.cosine_schedule(
+            config.num_timesteps
+        ).to(common.DEVICE)
+
         self.alphas = 1 - self.betas
-        self.alpha_bar = torch.cumprod(self.alphas, dim=0)
+        self.alpha_bar = torch.cumprod(
+            self.alphas,
+            dim=0
+        )
+
         self.num_timesteps = config.num_timesteps
+
         self.multi_loss_tracker = common.MultiLossTracker()
+
         self.load_or_init()
-        self.logger.info(f"Batch size: {config.batch_size}")
-        self.logger.info(f"LR: {config.lr}")
+
+        self.logger.info(
+            f"Batch size: {config.batch_size}"
+        )
+        self.logger.info(
+            f"LR: {config.lr}"
+        )
+
         self.image_generator = ImageGenerator(
-            config, self.ema.ema_model, self.betas, self.alphas, self.get_alpha_bar
+            config,
+            self.ema.ema_model,
+            self.betas,
+            self.alphas,
+            self.get_alpha_bar
         )
 
     @classmethod
-    def from_yaml(cls, profile_name: str, logger, config_path: str = "config.yaml"):
+    def from_yaml(
+        cls,
+        profile_name: str,
+        logger,
+        config_path: str = "config.yaml"
+    ):
         """Factory method to instantiate the trainer using a YAML profile."""
 
         # If the path is relative, look for it inside the environment's work directory
         if not os.path.isabs(config_path):
             env = Environment()
-            config_path = os.path.join(env.work_dir, config_path)
+
+            config_path = os.path.join(
+                env.work_dir,
+                config_path
+            )
 
         with open(config_path, "r") as f:
             full_config = yaml.safe_load(f)
 
         profile_dict = full_config["trainers"][profile_name]
+
         config = DiTConfig.create(**profile_dict)
+
         for key, value in vars(config).items():
-            logger.info("Config: %s = %s", key, value)
-        return cls(logger=logger, config=config)
+            logger.info(
+                "Config: %s = %s",
+                key,
+                value
+            )
+
+        return cls(
+            logger=logger,
+            config=config
+        )
 
     def get_dataloader(self):
-        self.logger.info("Creating dataset and preparing dataloader...")
+        self.logger.info(
+            "Creating dataset and preparing dataloader..."
+        )
+
         latent_dir = self.config.latent_image_dir
 
         if self.config.use_latent:
+
             self.image_manager.cache_latents_from_image_dataset(
                 latent_dir,
                 self.config.raw_crop_size,
                 self.config.vae_model_name,
-                self.config.latent_scale,
+                self.config.latent_scale
             )
+
             dataset = image_utils.ImageManager.LatentPatchDataset(
                 latent_dir=latent_dir,
-                crop_size=self.config.latent_image_size,
+                crop_size=self.config.latent_image_size
             )
+
         else:
+
             self.image_manager.cache_images_from_image_dataset(
                 self.config.cropped_images_path,
-                self.config.image_size
+                self.config.image_size,
                 grayscale=self.config.grayscale
             )
+
             cache_file = self.config.cropped_images_path
+
             images = torch.load(
                 cache_file,
-                map_location="cpu",
+                map_location="cpu"
             )
+
             dataset = image_utils.ImageManager.CachedImageDataset(
                 images,
-                transform=image_utils.Random90Rotation(),
+                transform=image_utils.Random90Rotation()
             )
+
         self.logger.info(
-            f"Dataloader successfully initialized with {len(dataset)} samples."
+            f"Dataloader successfully initialized "
+            f"with {len(dataset)} samples."
         )
 
         return DataLoader(
             dataset,
             batch_size=self.config.batch_size,
-            shuffle=True,
+            shuffle=True
         )
 
     def predict_x0(self, x_t, pred_noise, t):
+
         a_bar = self.get_alpha_bar(t)
+
         pred_noise = pred_noise[0].detach().cpu()
         a_bar = a_bar[0].detach().cpu()
-        # predicted clean image x̂₀
-        x0_pred = (x_t - torch.sqrt(1 - a_bar) * pred_noise) / torch.sqrt(a_bar)
+
+        # Predicted clean image x̂₀
+        x0_pred = (
+            x_t - torch.sqrt(1 - a_bar) * pred_noise
+        ) / torch.sqrt(a_bar)
+
         return x0_pred
 
-    def cosine_schedule(self, num_timesteps=1000, s=0.008):
-        def f(t):
-            return torch.cos((t / num_timesteps + s) / (1 + s) * 0.5 * math.pi) ** 2
+    def cosine_schedule(
+        self,
+        num_timesteps=1000,
+        s=0.008
+    ):
 
-        x = torch.linspace(0, num_timesteps, num_timesteps + 1)
-        alphas_cumprod = f(x) / f(torch.tensor(0.0))
-        betas = 1 - alphas_cumprod[1:] / alphas_cumprod[:-1]
-        return torch.clamp(betas, 1e-5, 0.999)
+        def f(t):
+            return torch.cos(
+                (t / num_timesteps + s)
+                / (1 + s)
+                * 0.5
+                * math.pi
+            ) ** 2
+
+        x = torch.linspace(
+            0,
+            num_timesteps,
+            num_timesteps + 1
+        )
+
+        alphas_cumprod = (
+            f(x) / f(torch.tensor(0.0))
+        )
+
+        betas = (
+            1
+            - alphas_cumprod[1:]
+            / alphas_cumprod[:-1]
+        )
+
+        return torch.clamp(
+            betas,
+            1e-5,
+            0.999
+        )
 
     @staticmethod
     def lr_lambda(current_step: int):
+
         warmup_steps = -1
+
         if current_step < warmup_steps:
-            return 0.01 + 0.99 * (current_step / warmup_steps)  # linear warmup
+            return (
+                0.01
+                + 0.99 * (current_step / warmup_steps)
+            )
+
         return 1.0
 
-    def debug_diffusion(self, real, x_t, x0_pred, ema_cleared, generated):
+    def debug_diffusion(
+        self,
+        real,
+        x_t,
+        x0_pred,
+        ema_cleared,
+        generated
+    ):
+
         def normalize(x):
             x_min = x.min()
             x_max = x.max()
-            return (x - x_min) / (x_max - x_min + 1e-8)
 
-        _, axes = plt.subplots(1, 4, figsize=(24, 6), dpi=150)
+            return (
+                (x - x_min)
+                / (x_max - x_min + 1e-8)
+            )
+
+        _, axes = plt.subplots(
+            1,
+            4,
+            figsize=(24, 6),
+            dpi=150
+        )
 
         class Visualizer:
+
             def __init__(self, config):
                 self.config = config
+
                 self.vae = image_utils.ImageManager.VAEManager(
                     self.config.vae_model_name
                 ).create_vae()
 
             def show(self, ax, img, title):
+
                 if isinstance(img, torch.Tensor):
                     img = img.detach().cpu()
 
                 if self.config.use_latent:
+
                     pil_img = image_utils.ImageManager.latent_to_image(
-                        self.config.latent_scale, self.vae, img
+                        self.config.latent_scale,
+                        self.vae,
+                        img
                     )
+
                 else:
-                    pil_img = image_utils.ImageManager.tensor_to_image(img)
+
+                    pil_img = image_utils.ImageManager.tensor_to_image(
+                        img
+                    )
 
                 if pil_img.mode == "L":
-                    ax.imshow(pil_img, cmap="gray", vmin=0, vmax=255)
+                    ax.imshow(
+                        pil_img,
+                        cmap="gray",
+                        vmin=0,
+                        vmax=255
+                    )
                 else:
                     ax.imshow(pil_img)
+
                 ax.set_title(title)
                 ax.axis("off")
 
         visualizer = Visualizer(self.config)
 
-        visualizer.show(axes[0], real, "Real")
-        visualizer.show(axes[1], x_t, "Noised")
-        visualizer.show(axes[2], x0_pred, "Cleaned")
-        visualizer.show(axes[3], ema_cleared, "Ema Cleaned")
+        visualizer.show(
+            axes[0],
+            real,
+            "Real"
+        )
+
+        visualizer.show(
+            axes[1],
+            x_t,
+            "Noised"
+        )
+
+        visualizer.show(
+            axes[2],
+            x0_pred,
+            "Cleaned"
+        )
+
+        visualizer.show(
+            axes[3],
+            ema_cleared,
+            "Ema Cleaned"
+        )
+
         plt.tight_layout()
         plt.show()
 
-        # Full-size result
+        # Full-size generated result
         _, ax = plt.subplots(figsize=(4, 4))
-        visualizer.show(ax, generated, "Generated")
+
+        visualizer.show(
+            ax,
+            generated,
+            "Generated"
+        )
+
         plt.show()
 
     def log_info(self, epoch, loss, ema_loss):
-        avg_loss = self.multi_loss_tracker.calculate_loss("loss", loss)
-        avg_ema_loss = self.multi_loss_tracker.calculate_loss("ema_loss", ema_loss)
+
+        avg_loss = self.multi_loss_tracker.calculate_loss(
+            "loss",
+            loss
+        )
+
+        avg_ema_loss = self.multi_loss_tracker.calculate_loss(
+            "ema_loss",
+            ema_loss
+        )
+
         now = datetime.datetime.now()
 
-        self.logger.info(f"Current date and time: {now.strftime('%Y-%m-%d %H:%M:%S')}")
-        self.logger.info(f"Epoch [{epoch+1}/{self.num_epochs}]")
-        self.logger.info(f"Avg student loss: {avg_loss:.4f}")
-        self.logger.info(f"Avg master (Ema) loss: {avg_ema_loss:.4f}")
+        self.logger.info(
+            f"Current date and time: "
+            f"{now.strftime('%Y-%m-%d %H:%M:%S')}"
+        )
+
+        self.logger.info(
+            f"Epoch [{epoch+1}/{self.num_epochs}]"
+        )
+
+        self.logger.info(
+            f"Avg student loss: {avg_loss:.4f}"
+        )
+
+        self.logger.info(
+            f"Avg master (Ema) loss: {avg_ema_loss:.4f}"
+        )
 
     def generate_samples(self, real, image_class=None):
         """
-        Dynamically generates or refines images based on the max_train_timestep configuration.
+        Generates or refines images based on max_train_timestep.
         """
+
         now = datetime.datetime.now()
 
-        if self.config.max_train_timestep == self.config.num_timesteps:
-            self.logger.info(f"Start generating from pure noise. {now}")
-            return self.image_generator.from_pure_noise(image_class=image_class)
-        else:
+        if (
+            self.config.max_train_timestep
+            == self.config.num_timesteps
+        ):
+
             self.logger.info(
-                f"Start refining image from timestep {self.config.max_train_timestep}. {now}"
+                f"Start generating from pure noise. {now}"
             )
-            return self.image_generator.refine_image(real, image_class=image_class)
+
+            return self.image_generator.from_pure_noise(
+                image_class=image_class
+            )
+
+        else:
+
+            self.logger.info(
+                f"Start refining image from timestep "
+                f"{self.config.max_train_timestep}. {now}"
+            )
+
+            return self.image_generator.refine_image(
+                real,
+                image_class=image_class
+            )
 
     def show_training_state(
-        self, loss, ema_loss, real, x_t, pred_noise, ema_pred_noise, epoch, t
+        self,
+        loss,
+        ema_loss,
+        real,
+        x_t,
+        pred_noise,
+        ema_pred_noise,
+        epoch,
+        t
     ):
-        self.log_info(epoch, loss, ema_loss)
-        self.logger.info(f"t: {t[0].item()} step: {self.step}")
+
+        self.log_info(
+            epoch,
+            loss,
+            ema_loss
+        )
+
+        self.logger.info(
+            f"t: {t[0].item()} step: {self.step}"
+        )
+
         real = real[0].detach().cpu()
         x_t = x_t[0].detach().cpu()
 
-        x0_pred = self.predict_x0(x_t, pred_noise, t)
-        ema_x0_pred = self.predict_x0(x_t, ema_pred_noise, t)
+        x0_pred = self.predict_x0(
+            x_t,
+            pred_noise,
+            t
+        )
+
+        ema_x0_pred = self.predict_x0(
+            x_t,
+            ema_pred_noise,
+            t
+        )
+
         generated = self.generate_samples(real)
 
         self.logger.info(
-            f"Finished generating from pure noise. {datetime.datetime.now()}"
+            f"Finished generating from pure noise. "
+            f"{datetime.datetime.now()}"
         )
-        self.debug_diffusion(real, x_t, x0_pred, ema_x0_pred, generated)
+
+        self.debug_diffusion(
+            real,
+            x_t,
+            x0_pred,
+            ema_x0_pred,
+            generated
+        )
 
     def get_alpha_bar(self, t):
-        return self.alpha_bar[t].view(-1, 1, 1, 1)
+        return self.alpha_bar[t].view(
+            -1,
+            1,
+            1,
+            1
+        )
 
     def train_step(self, real, epoch):
+
         x0 = real.to(common.DEVICE)
 
         t = torch.randint(
-            0, self.config.max_train_timestep, (x0.size(0),), device=common.DEVICE
+            0,
+            self.config.max_train_timestep,
+            (x0.size(0),),
+            device=common.DEVICE
         )
 
         noise = torch.randn_like(x0)
+
         a_bar = self.get_alpha_bar(t)
 
-        x_t = torch.sqrt(a_bar) * x0 + torch.sqrt(1 - a_bar) * noise
+        x_t = (
+            torch.sqrt(a_bar) * x0
+            + torch.sqrt(1 - a_bar) * noise
+        )
+
         pred_noise = self.model(x_t, t)
-        loss = ((pred_noise - noise) ** 2).mean()
+
+        loss = (
+            (pred_noise - noise) ** 2
+        ).mean()
 
         accumulation_steps = 16
+
         (loss / accumulation_steps).backward()
-        if self.step % accumulation_steps == accumulation_steps - 1:
+
+        if (
+            self.step % accumulation_steps
+            == accumulation_steps - 1
+        ):
+
             self.optimizer.step()
             self.optimizer.zero_grad()
+
             self.scheduler.step()
             self.ema.update()
+
         if self.step % (accumulation_steps * 15) == 0:
+
             with torch.no_grad():
+
                 self.save_checkpoint()
-                ema_pred_noise = self.ema.ema_model(x_t, t)
-                ema_loss = ((ema_pred_noise - noise) ** 2).mean()
+
+                ema_pred_noise = self.ema.ema_model(
+                    x_t,
+                    t
+                )
+
+                ema_loss = (
+                    (ema_pred_noise - noise) ** 2
+                ).mean()
+
                 self.show_training_state(
                     loss,
                     ema_loss,
@@ -618,22 +1105,41 @@ class DiffusionTrainer:
                     pred_noise,
                     ema_pred_noise,
                     epoch,
-                    t,
+                    t
                 )
 
         self.step += 1
+
         return
 
     def train(self):
+
         for epoch in range(self.num_epochs):
+
             for real in self.dataloader:
-                # Extract the raw tensor if wrapped in a list, otherwise keep it as-is
-                real = real[0] if isinstance(real, (tuple, list)) else real
-                real = real.to(common.DEVICE, dtype=torch.float32)
-                self.train_step(real, epoch)
+
+                # Extract raw tensor if wrapped in a tuple/list.
+                real = (
+                    real[0]
+                    if isinstance(real, (tuple, list))
+                    else real
+                )
+
+                real = real.to(
+                    common.DEVICE,
+                    dtype=torch.float32
+                )
+
+                self.train_step(
+                    real,
+                    epoch
+                )
 
     def save_checkpoint(self):
-        self.logger.info(f"Save checkpoint: {self.checkpoint_path}")
+
+        self.logger.info(
+            f"Save checkpoint: {self.checkpoint_path}"
+        )
 
         checkpoint = {
             "step": self.step,
@@ -642,17 +1148,42 @@ class DiffusionTrainer:
             "scheduler_state": self.scheduler.state_dict(),
             "ema_state": self.ema.state_dict(),
         }
-        torch.save(checkpoint, self.checkpoint_path)
-        self.logger.info(f"Checkpoint saved: {self.checkpoint_path}")
+
+        torch.save(
+            checkpoint,
+            self.checkpoint_path
+        )
+
+        self.logger.info(
+            f"Checkpoint saved: {self.checkpoint_path}"
+        )
 
     def load_or_init(self):
-        self.logger.info(f"\n::: DIT model :::\n")
-        self.model = DiffusionTransformer(self.config).to(common.DEVICE)
+
+        self.logger.info(
+            "\n::: DIT model :::\n"
+        )
+
+        self.model = DiffusionTransformer(
+            self.config
+        ).to(common.DEVICE)
+
         if os.path.exists(self.checkpoint_path):
-            self.logger.info("Load model checkpoint")
-            checkpoint = torch.load(self.checkpoint_path, map_location=common.DEVICE)
-            # model loaded first since the loaded model should be added to ema
-            self.model.load_state_dict(checkpoint["model_state"])
+
+            self.logger.info(
+                "Load model checkpoint"
+            )
+
+            checkpoint = torch.load(
+                self.checkpoint_path,
+                map_location=common.DEVICE
+            )
+
+            # Load model before creating EMA.
+            self.model.load_state_dict(
+                checkpoint["model_state"]
+            )
+
         else:
             checkpoint = None
 
@@ -660,36 +1191,68 @@ class DiffusionTrainer:
             self.model,
             beta=0.9999,
             update_after_step=100,
-            update_every=1,
+            update_every=1
         )
 
         self.optimizer = torch.optim.AdamW(
-            self.model.parameters(), lr=self.config.lr, weight_decay=0.01
+            self.model.parameters(),
+            lr=self.config.lr,
+            weight_decay=0.01
         )
-        self.scheduler = LambdaLR(self.optimizer, self.lr_lambda)
+
+        self.scheduler = LambdaLR(
+            self.optimizer,
+            self.lr_lambda
+        )
 
         if checkpoint:
+
             self.step = checkpoint["step"]
-            self.ema.load_state_dict(checkpoint["ema_state"])
-            self.optimizer.load_state_dict(checkpoint["optimizer_state"])
-            self.scheduler.load_state_dict(checkpoint["scheduler_state"])
-            self.logger.info(f"Checkpoint loaded: {self.checkpoint_path}")
-        else:
-            self.logger.info(
-                "No checkpoint found — initialized new model and optimizer."
+
+            self.ema.load_state_dict(
+                checkpoint["ema_state"]
             )
+
+            self.optimizer.load_state_dict(
+                checkpoint["optimizer_state"]
+            )
+
+            self.scheduler.load_state_dict(
+                checkpoint["scheduler_state"]
+            )
+
+            self.logger.info(
+                f"Checkpoint loaded: {self.checkpoint_path}"
+            )
+
+        else:
+
+            self.logger.info(
+                "No checkpoint found — initialized "
+                "new model and optimizer."
+            )
+
             self.step = 0
 
-        common.print_parameter_summary(self.model)
+        common.print_parameter_summary(
+            self.model
+        )
 
 
 def train():
+
     logger = common.create_logger()
-    # Initialize the specific model setup directly via the factory classmethod
-    trainer = DiffusionTrainer.from_yaml(profile_name="refiner_32_large", logger=logger)
+
+    trainer = DiffusionTrainer.from_yaml(
+        profile_name="refiner_32_large",
+        logger=logger
+    )
+
     trainer.train()
 
 
 if __name__ == "__main__":
+
     torch.cuda.empty_cache()
+
     train()

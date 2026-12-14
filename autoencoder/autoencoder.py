@@ -18,15 +18,19 @@ import matplotlib.pyplot as plt
 
 
 class Environment:
+    """Manage project paths and initialize the execution environment."""
+
     _instance = None
 
     def __new__(cls):
+        """Create a single shared environment instance."""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialize()
         return cls._instance
 
     def _initialize(self):
+        """Set project directories and load required modules."""
         self.content_drive = "/content/drive"
         self.is_colab = "google.colab" in sys.modules
 
@@ -60,6 +64,7 @@ class Environment:
         globals()["image_utils"] = image_utils
 
     def _mount_colab(self):
+        """Mount Google Drive when running in Colab."""
         if not os.path.ismount(self.content_drive):
             from google.colab import drive
 
@@ -72,6 +77,8 @@ Environment()
 
 @dataclasses.dataclass
 class AutoencoderConfig:
+    """Store model, dataset, training, and checkpoint configurations."""
+
     # Automatically populated environment paths.
     work_dir: str
     images_dir: str
@@ -106,6 +113,7 @@ class AutoencoderConfig:
 
     @classmethod
     def create(cls, **kwargs) -> "AutoencoderConfig":
+        """Create configuration using environment-dependent defaults."""
         env = Environment()
 
         kwargs.update(
@@ -139,14 +147,17 @@ class AutoencoderConfig:
 
     @property
     def out_dir(self):
+        """Return the directory used to store training outputs."""
         return os.path.join(self.work_dir, "out_dir")
 
     @property
     def checkpoint_path(self):
+        """Return the full path to the model checkpoint."""
         return os.path.join(self.out_dir, self.checkpoint_name)
 
     @property
     def cropped_images_path(self):
+        """Return the path used to store cropped image tensors."""
         return os.path.join(
             self.out_dir,
             f"cropped_{self.image_size}.pt",
@@ -154,7 +165,10 @@ class AutoencoderConfig:
 
 
 class ResBlock(nn.Module):
+    """Apply a residual convolutional block with weighted skip connections."""
+
     def __init__(self, channels, p=0.7):
+        """Initialize the convolutional layers and residual weight."""
         super().__init__()
 
         self.p = p
@@ -171,10 +185,12 @@ class ResBlock(nn.Module):
         )
 
     def forward(self, x):
+        """Combine the input with the transformed feature map."""
         return x * (1 - self.p) + self.sequential(x) * self.p
 
 
 def upshuffle(in_channels, out_channels, scale=2):
+    """Upsample feature maps using convolution and pixel shuffle."""
     return nn.Sequential(
         nn.Conv2d(
             in_channels,
@@ -190,6 +206,7 @@ def upshuffle(in_channels, out_channels, scale=2):
 
 
 def downsample(in_channels, out_channels):
+    """Reduce spatial resolution using strided convolution."""
     return nn.Sequential(
         nn.Conv2d(
             in_channels,
@@ -204,7 +221,10 @@ def downsample(in_channels, out_channels):
 
 
 class SuperResolutionAutoEncoder(nn.Module):
+    """Implement an encoder-decoder network for image super-resolution."""
+
     def __init__(self, config: AutoencoderConfig):
+        """Initialize encoder, bottleneck, decoder, and skip connections."""
         super().__init__()
 
         self.config = config
@@ -296,7 +316,7 @@ class SuperResolutionAutoEncoder(nn.Module):
         )
 
     def forward(self, x):
-        # Encoder.
+        """Encode the input and reconstruct it using decoder skip connections."""
         down_conv1 = self.down_conv1(x)
         down_sample1 = self.down_sample1(down_conv1)
 
@@ -336,11 +356,14 @@ class SuperResolutionAutoEncoder(nn.Module):
 
 
 class SuperResolutionDataset(torch.utils.data.Dataset):
+    """Prepare low-resolution inputs and high-resolution training targets."""
+
     def __init__(
         self,
         base_dataset,
         config: AutoencoderConfig,
     ):
+        """Initialize image augmentation and resizing transforms."""
         self.base_dataset = base_dataset
         self.config = config
 
@@ -382,9 +405,11 @@ class SuperResolutionDataset(torch.utils.data.Dataset):
         self.to_tensor = transforms.ToTensor()
 
     def __len__(self):
+        """Return the number of images in the base dataset."""
         return len(self.base_dataset)
 
     def __getitem__(self, idx):
+        """Generate a low-resolution input and its high-resolution target."""
         image, _ = self.base_dataset[idx]
 
         if isinstance(image, torch.Tensor):
@@ -405,11 +430,14 @@ class SuperResolutionDataset(torch.utils.data.Dataset):
 
 
 class AutoencoderTrainer:
+    """Manage model initialization, training, checkpointing, and evaluation."""
+
     def __init__(
         self,
         logger,
         config: AutoencoderConfig,
     ):
+        """Initialize the trainer and prepare the output directory."""
         self.logger = logger
         self.config = config
 
@@ -430,6 +458,7 @@ class AutoencoderTrainer:
         logger,
         config_path: str = "config.yaml",
     ):
+        """Create a trainer using configuration loaded from a YAML file."""
         if not os.path.isabs(config_path):
             env = Environment()
 
@@ -451,6 +480,7 @@ class AutoencoderTrainer:
         )
 
     def prepare_dataloader(self):
+        """Create the super-resolution dataset and training DataLoader."""
         self.logger.info("Preparing super-resolution dataset")
 
         config = self.config
@@ -492,6 +522,7 @@ class AutoencoderTrainer:
         path,
         epoch,
     ):
+        """Save model weights, optimizer state, and training epoch."""
         torch.save(
             {
                 "model": model.state_dict(),
@@ -502,6 +533,7 @@ class AutoencoderTrainer:
         )
 
     def load_checkpoint_if_exists(self):
+        """Load a saved checkpoint and return the epoch to resume from."""
         path = self.config.checkpoint_path
 
         if not os.path.isfile(path):
@@ -526,6 +558,7 @@ class AutoencoderTrainer:
         return start_epoch
 
     def initialize_model(self):
+        """Initialize the super-resolution model and Adam optimizer."""
         self.model = SuperResolutionAutoEncoder(self.config).to(common.DEVICE)
 
         self.optimizer = optim.Adam(
@@ -547,6 +580,7 @@ class AutoencoderTrainer:
 
     @staticmethod
     def show_tensor_image(img, title):
+        """Display a normalized image tensor using Matplotlib."""
         img = img.detach().cpu()
 
         img = common.denormalize(img)
@@ -559,6 +593,7 @@ class AutoencoderTrainer:
         plt.axis("off")
 
     def show_resized_image(self):
+        """Compare the low-resolution input, target, and generated image."""
         if self.sr_dataset is None or len(self.sr_dataset) == 0:
             return
 
@@ -597,6 +632,7 @@ class AutoencoderTrainer:
         plt.show()
 
     def upscale_and_show_one_image(self, image_path):
+        """Upscale an external image and display the generated result."""
         self.model.eval()
 
         image = Image.open(image_path).convert("RGB")
@@ -636,6 +672,7 @@ class AutoencoderTrainer:
         plt.show()
 
     def train(self):
+        """Train the super-resolution model and periodically save checkpoints."""
         config = self.config
 
         self.logger.info("Starting super-resolution training")
@@ -715,6 +752,7 @@ class AutoencoderTrainer:
 
 
 if __name__ == "__main__":
+    """Initialize the trainer and start model training."""
     logger = common.create_logger()
 
     trainer = AutoencoderTrainer.from_yaml(

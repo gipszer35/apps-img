@@ -15,17 +15,20 @@ from contextlib import contextmanager
 
 
 class Environment:
-    _instance = None  # Stores the single global instance
+    """Initialize and manage the project environment."""
+
+    _instance = None
 
     def __new__(cls):
-        """Ensures only one instance of Environment is ever created (Singleton)."""
+        """Create a singleton instance."""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialize()
+
         return cls._instance
 
     def _initialize(self):
-        """Runs only once during the very first instantiation."""
+        """Configure project paths and import custom modules."""
         self.content_drive = "/content/drive"
         self.is_colab = "google.colab" in sys.modules
 
@@ -38,6 +41,7 @@ class Environment:
             self.root_dir = os.path.expanduser("~/work")
             self.apps_img = os.path.join(self.root_dir, "apps-img")
             self.images_dir = os.path.join(self.apps_img, "images", "images")
+
         self.work_dir = os.path.join(self.apps_img, "gan")
 
         # Update sys.path so Python knows where to look for imports
@@ -50,6 +54,7 @@ class Environment:
         globals()["image_utils"] = image_utils
 
     def _mount_colab(self):
+        """Mount Google Drive if necessary."""
         if not os.path.ismount(self.content_drive):
             from google.colab import drive
 
@@ -63,10 +68,14 @@ Environment()
 
 @dataclasses.dataclass(frozen=False)
 class GanConfig:
+    """Store GAN training and environment configuration."""
+
     # Environment paths
     work_dir: str
     images_dir: str
     content_drive: str
+
+    # Training parameters
     batch_size: int
     num_channel: int
     beta: float
@@ -95,6 +104,7 @@ class GanConfig:
 
     @classmethod
     def create(cls, **kwargs) -> "GanConfig":
+        """Create configuration with environment defaults."""
         env = Environment()
 
         kwargs.update(
@@ -115,30 +125,28 @@ class GanConfig:
 
     @property
     def out_dir(self):
+        """Return the output directory."""
         return os.path.join(self.work_dir, "out_dir")
 
     @property
     def checkpoint_path(self):
+        """Return the checkpoint file path."""
         return os.path.join(self.out_dir, self.checkpoint_name)
 
     @property
     def cropped_images_path(self):
-        # Determine the filename dynamically or fallback to the config value
-        filename = self.cropped_filename
-        if filename is None:
-            filename = f"cropped_{self.image_size}.pt"
-
+        """Return the cropped dataset file path."""
+        filename = self.cropped_filename or f"cropped_{self.image_size}.pt"
         return os.path.join(self.out_dir, filename)
 
 
 class StochasticResidualBlock(nn.Module):
-    """
-    Residual block with mid-block stochastic noise injection for texture generation.
-    Supports dynamic noise intensity via initialization parameters.
-    """
+    """Residual block with stochastic noise injection."""
 
     def __init__(self, channels, noise_sigma=0.03):
+        """Initialize the convolutional layers."""
         super().__init__()
+
         self.block = nn.Sequential(
             nn.Conv2d(
                 channels,
@@ -149,10 +157,7 @@ class StochasticResidualBlock(nn.Module):
             ),
             # Inject Gaussian noise using the dynamically provided sigma value
             common.GaussianNoise(sigma=noise_sigma),
-            nn.GroupNorm(
-                min(32, channels),
-                channels,
-            ),
+            nn.GroupNorm(min(32, channels), channels),
             nn.LeakyReLU(0.2, inplace=False),
             nn.Conv2d(
                 channels,
@@ -161,28 +166,22 @@ class StochasticResidualBlock(nn.Module):
                 padding=1,
                 bias=False,
             ),
-            nn.GroupNorm(
-                max(8, min(32, channels)),
-                channels,
-            ),
+            nn.GroupNorm(max(8, min(32, channels)), channels),
         )
 
     def forward(self, x):
-        # Assuming standard residual skip-connection logic
-        return F.leaky_relu(x + self.block(x), negative_slope=0.2)
+        """Apply the residual connection."""
+        return F.leaky_relu(
+            x + self.block(x),
+            negative_slope=0.2,
+        )
 
 
 class Generator(nn.Module):
-    """
-    Super-Resolution Generator.
-    Can be called in two ways:
-    1. generator(low_res_image)
-    2. generator() - generates from pure Gaussian noise
-
-    ResNet blocks are applied after each upsampling stage.
-    """
+    """Generate high-resolution images from input images or Gaussian noise."""
 
     def __init__(self, config):
+        """Initialize the generator architecture."""
         super().__init__()
         self.config = config
         self.base = config.generator_base
@@ -196,10 +195,7 @@ class Generator(nn.Module):
                 padding=1,
                 bias=False,
             ),
-            nn.GroupNorm(
-                max(8, min(32, self.base // 2)),
-                self.base // 2,
-            ),
+            nn.GroupNorm(max(8, min(32, self.base // 2)), self.base // 2),
             nn.LeakyReLU(0.2, inplace=True),
             nn.Conv2d(
                 self.base // 2,
@@ -224,16 +220,12 @@ class Generator(nn.Module):
         channels = self.base
         decoder_layers = []
 
-        # Add ResNet blocks with progressive noise after each upsampling stage
-        for i in range(num_stages):
+        for _ in range(num_stages):
             next_channels = max(self.base // 2, channels // 2)
 
             decoder_layers.extend(
                 [
-                    nn.Upsample(
-                        scale_factor=2,
-                        mode="nearest",
-                    ),
+                    nn.Upsample(scale_factor=2, mode="nearest"),
                     nn.Conv2d(
                         channels,
                         next_channels,
@@ -241,10 +233,7 @@ class Generator(nn.Module):
                         padding=1,
                         bias=False,
                     ),
-                    nn.GroupNorm(
-                        min(32, next_channels),
-                        next_channels,
-                    ),
+                    nn.GroupNorm(min(32, next_channels), next_channels),
                     common.GaussianNoise(0.01),
                     nn.LeakyReLU(0.2, inplace=False),
                 ]
@@ -259,7 +248,6 @@ class Generator(nn.Module):
         if num_stages == 0:
             self.append_refinement_stage(decoder_layers, channels)
 
-        # Final output projection
         decoder_layers.extend(
             [
                 nn.Conv2d(
@@ -274,13 +262,15 @@ class Generator(nn.Module):
 
         self.decoder = nn.Sequential(*decoder_layers)
 
-    # Helper function to append 3 refinement blocks with progressive noise sigmas
-    def append_refinement_stage(self, layers, ch):
+    def append_refinement_stage(self, layers, channels):
+        """Append residual refinement blocks with progressive noise."""
         sigmas = [0.02, 0.01, 0.0]
-        layers.extend([StochasticResidualBlock(ch, noise_sigma=s) for s in sigmas])
+        layers.extend(
+            [StochasticResidualBlock(channels, noise_sigma=sigma) for sigma in sigmas]
+        )
 
     def forward(self, x=None):
-        # Generate Gaussian noise if no input is provided
+        """Generate an image from input or Gaussian noise."""
         if x is None:
             x = torch.randn(
                 self.config.batch_size,
@@ -291,31 +281,29 @@ class Generator(nn.Module):
             )
 
         x = self.input_conv(x)
-        x = self.decoder(x)
-
-        return x
+        return self.decoder(x)
 
 
 class Discriminator(nn.Module):
+    """Distinguish real images from generated images."""
+
     def __init__(self, config):
+        """Initialize the discriminator architecture."""
         super().__init__()
         self.config = config
         self.base = config.discriminator_base
 
-        def block(in_c, out_c):
+        def block(in_channels, out_channels):
             return nn.Sequential(
                 nn.Conv2d(
-                    in_c,
-                    out_c,
+                    in_channels,
+                    out_channels,
                     kernel_size=4,
                     stride=2,
                     padding=1,
                 ),
                 common.GaussianNoise(0.1),
-                nn.GroupNorm(
-                    min(32, out_c),
-                    out_c,
-                ),
+                nn.GroupNorm(min(32, out_channels), out_channels),
                 nn.LeakyReLU(0.2, inplace=True),
             )
 
@@ -331,7 +319,6 @@ class Discriminator(nn.Module):
 
         layers = []
         in_channels = config.num_channel
-
         current_size = config.image_size
 
         for out_channels in channels:
@@ -339,7 +326,6 @@ class Discriminator(nn.Module):
                 break
 
             layers.append(block(in_channels, out_channels))
-
             in_channels = out_channels
             current_size //= 2
 
@@ -352,26 +338,36 @@ class Discriminator(nn.Module):
         )
 
     def forward(self, x):
+        """Return discriminator scores for the input images."""
         x = self.blocks(x)
         return self.final(x).view(-1)
 
 
 class GanTrainer:
+    """Manage GAN training, datasets, checkpoints, and evaluation."""
+
     def __init__(self, logger, config: GanConfig):
+        """Initialize the trainer and its dependencies."""
         self.logger = logger
         self.config = config
         self.multi_loss_tracker = common.MultiLossTracker()
-        self.image_manager = image_utils.ImageManager(logger, config.images_dir)
+        self.image_manager = image_utils.ImageManager(
+            logger,
+            config.images_dir,
+        )
 
         if not os.path.exists(self.config.out_dir):
             self.logger.info(f"Creating output directory: {self.config.out_dir}")
             os.makedirs(self.config.out_dir, exist_ok=True)
 
     @classmethod
-    def from_yaml(cls, profile_name: str, logger, config_path: str = "config.yaml"):
-        """Factory method to instantiate the trainer using a YAML profile."""
-
-        # If the path is relative, look for it inside the environment's work directory
+    def from_yaml(
+        cls,
+        profile_name: str,
+        logger,
+        config_path: str = "config.yaml",
+    ):
+        """Create a trainer from a YAML configuration profile."""
         if not os.path.isabs(config_path):
             env = Environment()
             config_path = os.path.join(env.work_dir, config_path)
@@ -381,12 +377,15 @@ class GanTrainer:
 
         profile_dict = full_config["trainers"][profile_name]
         config = GanConfig.create(**profile_dict)
+
         for key, value in vars(config).items():
             logger.info("Config: %s = %s", key, value)
+
         return cls(logger=logger, config=config)
 
     @staticmethod
     def save_gan_checkpoint(model_g, opt_g, model_d, opt_d, path):
+        """Save generator, discriminator, and optimizer states."""
         checkpoint = {
             "G": model_g.state_dict(),
             "opt_G": opt_g.state_dict(),
@@ -396,13 +395,21 @@ class GanTrainer:
         torch.save(checkpoint, path)
 
     @staticmethod
-    def load_gan_checkpoint_if_exists(model_g, opt_g, model_d, opt_d, path):
+    def load_gan_checkpoint_if_exists(
+        model_g,
+        opt_g,
+        model_d,
+        opt_d,
+        path,
+    ):
+        """Load model and optimizer states if a checkpoint exists."""
         if os.path.isfile(path):
             checkpoint = torch.load(path)
             model_g.load_state_dict(checkpoint["G"])
             opt_g.load_state_dict(checkpoint["opt_G"])
             model_d.load_state_dict(checkpoint["D"])
             opt_d.load_state_dict(checkpoint["opt_D"])
+
             print(f"Loaded checkpoint from {path}")
         else:
             print(f"No checkpoint found at {path}, skipping load.")
@@ -410,8 +417,10 @@ class GanTrainer:
     @staticmethod
     @contextmanager
     def eval_mode(model):
+        """Temporarily switch a model to evaluation mode."""
         was_training = model.training
         model.eval()
+
         try:
             yield
         finally:
@@ -419,6 +428,7 @@ class GanTrainer:
                 model.train()
 
     def resize_to_input(self, images):
+        """Resize images to the configured input dimensions."""
         return nn.functional.interpolate(
             images,
             size=(
@@ -431,17 +441,20 @@ class GanTrainer:
         )
 
     def prepare_cropped_image_dataloader(self):
+        """Prepare a dataloader from cached cropped images."""
         self.logger.info("Creating dataset and preparing dataloader...")
         self.logger.info(f"{self.config.cropped_images_path}")
 
         self.image_manager.cache_images_from_image_dataset(
-            self.config.cropped_images_path, self.config.image_size
+            self.config.cropped_images_path,
+            self.config.image_size,
         )
-        cache_file = self.config.cropped_images_path
+
         images = torch.load(
-            cache_file,
+            self.config.cropped_images_path,
             map_location="cpu",
         )
+
         transform = transforms.Compose(
             [
                 image_utils.Random90Rotation(),
@@ -468,13 +481,20 @@ class GanTrainer:
         )
 
     def prepare_cifar_dataloader(self):
+        """Prepare a dataloader using the cached CIFAR100 dataset."""
         self.logger.info("Preparing datasets and dataloader")
 
-        cifar_cache_path = os.path.join(self.config.out_dir, "cifar100_dataset.pt")
+        cifar_cache_path = os.path.join(
+            self.config.out_dir,
+            "cifar100_dataset.pt",
+        )
 
         if os.path.exists(cifar_cache_path):
             self.logger.info(f"Loading CIFAR100 dataset from cache: {cifar_cache_path}")
-            cifar_dataset = torch.load(cifar_cache_path, weights_only=False)
+            cifar_dataset = torch.load(
+                cifar_cache_path,
+                weights_only=False,
+            )
         else:
             self.logger.info("CIFAR100 dataset not found in cache, creating new...")
             cifar_dataset = image_utils.cifar100_dataset()
@@ -491,18 +511,26 @@ class GanTrainer:
             datasets,
             self.config.batch_size,
         )
+
         self.logger.info(
             f"Dataloader preparation finished: "
             f"{len(dataloader)} batches, "
             f"batch_size={self.config.batch_size}"
         )
+
         return dataloader
 
     def print_losses(self, loss_d, loss_real, loss_fake, loss_g):
-
+        """Log current and average generator and discriminator losses."""
         avg_loss_d = self.multi_loss_tracker.calculate_loss("loss_d", loss_d)
-        avg_loss_real = self.multi_loss_tracker.calculate_loss("loss_real", loss_real)
-        avg_loss_fake = self.multi_loss_tracker.calculate_loss("loss_fake", loss_fake)
+        avg_loss_real = self.multi_loss_tracker.calculate_loss(
+            "loss_real",
+            loss_real,
+        )
+        avg_loss_fake = self.multi_loss_tracker.calculate_loss(
+            "loss_fake",
+            loss_fake,
+        )
         avg_loss_g = self.multi_loss_tracker.calculate_loss("loss_g", loss_g)
 
         self.logger.info(
@@ -514,16 +542,7 @@ class GanTrainer:
         self.logger.info(f"G Loss: {loss_g.item():.4f} (avg: {avg_loss_g:.4f})")
 
     def random_batch_crop(self, real_full):
-        """
-        Efficiently crops an entire batch of images to the target size
-        specified in config.image_size at a random location.
-
-        Args:
-            real_full (Tensor): Input batch tensor of shape [B, C, H, W]
-
-        Returns:
-            Tensor: Cropped batch tensor of shape [B, C, target_size, target_size]
-        """
+        """Randomly crop a batch of images to the configured size."""
         full_height = real_full.size(2)
         full_width = real_full.size(3)
         target_size = self.config.image_size
@@ -532,16 +551,19 @@ class GanTrainer:
         max_h = full_height - target_size
         max_w = full_width - target_size
 
-        # Randomly sample top-left coordinates within the safe range
         h_start = torch.randint(0, max_h + 1, (1,)).item()
         w_start = torch.randint(0, max_w + 1, (1,)).item()
 
         # Perform zero-copy slicing on the GPU
         return real_full[
-            :, :, h_start : h_start + target_size, w_start : w_start + target_size
+            :,
+            :,
+            h_start : h_start + target_size,
+            w_start : w_start + target_size,
         ]
 
     def train(self):
+        """Train the GAN using adversarial and reconstruction losses."""
         generator = Generator(self.config).to(common.DEVICE)
         discriminator = Discriminator(self.config).to(common.DEVICE)
 
@@ -577,6 +599,7 @@ class GanTrainer:
         common.print_parameter_summary(discriminator)
 
         i = -1
+
         for epoch in range(self.config.epoch):
             for batch in dataloader:
                 i += 1
@@ -597,11 +620,13 @@ class GanTrainer:
                 else:
                     fake = generator()
 
+                # Train discriminator
                 optimizerD.zero_grad(set_to_none=True)
 
                 # Discriminator sees the dynamically cropped target size
                 out_real = discriminator(real)
                 out_fake = discriminator(fake.detach())
+
                 loss_real = criterion(
                     out_real,
                     torch.ones_like(out_real),
@@ -615,7 +640,9 @@ class GanTrainer:
                 loss_d.backward()
                 optimizerD.step()
 
+                # Train generator
                 optimizerG.zero_grad(set_to_none=True)
+
                 out = discriminator(fake)
                 loss_adv = criterion(
                     out,
@@ -623,7 +650,6 @@ class GanTrainer:
                 )
 
                 if self.config.super_resolution:
-                    fake_lr = self.resize_to_input(fake)
                     loss_reconstruction = reconstruction_criterion(
                         fake,
                         real,
@@ -632,7 +658,6 @@ class GanTrainer:
                         loss_adv
                         + self.config.reconstruction_weight * loss_reconstruction
                     )
-
                 else:
                     loss_reconstruction = torch.zeros(
                         (),
@@ -643,9 +668,12 @@ class GanTrainer:
                 loss_g.backward()
                 optimizerG.step()
 
+                # Log progress and save checkpoints
                 if i % 300 == 0:
-                    with torch.no_grad(), self.eval_mode(generator), self.eval_mode(
-                        discriminator
+                    with (
+                        torch.no_grad(),
+                        self.eval_mode(generator),
+                        self.eval_mode(discriminator),
                     ):
                         now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -672,11 +700,15 @@ class GanTrainer:
                                 self.config.reconstruction_weight
                                 * loss_reconstruction.item()
                             )
+
                             self.logger.info(
-                                f"Reconstruction Loss (Raw): {loss_reconstruction.item():.4f} "
+                                f"Reconstruction Loss (Raw): "
+                                f"{loss_reconstruction.item():.4f} "
                                 f"(avg: {avg_reconstruction:.4f}) | "
-                                f"Weight: {self.config.reconstruction_weight:.4f} | "
-                                f"Weighted Total: {weighted_reconstruction:.4f}"
+                                f"Weight: "
+                                f"{self.config.reconstruction_weight:.4f} | "
+                                f"Weighted Total: "
+                                f"{weighted_reconstruction:.4f}"
                             )
 
                         GanTrainer.save_gan_checkpoint(
@@ -688,7 +720,10 @@ class GanTrainer:
                         )
 
                         image_utils.show_image_eval(
-                            "real", real, loss_real, image_size=self.config.image_size
+                            "real",
+                            real,
+                            loss_real,
+                            image_size=self.config.image_size,
                         )
 
                         image_utils.show_image_eval(
@@ -699,7 +734,8 @@ class GanTrainer:
                         )
 
                         image_utils.display_images(
-                            fake.detach(), image_size=self.config.image_size
+                            fake.detach(),
+                            image_size=self.config.image_size,
                         )
 
         self.logger.info("Training GAN done.")
@@ -708,9 +744,9 @@ class GanTrainer:
 if __name__ == "__main__":
     logger = common.create_logger()
 
-    ganTrainer = GanTrainer.from_yaml(
+    gan_trainer = GanTrainer.from_yaml(
         profile_name="gan_256_from_noise",
         logger=logger,
     )
 
-    ganTrainer.train()
+    gan_trainer.train()
